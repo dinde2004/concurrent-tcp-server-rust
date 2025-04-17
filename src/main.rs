@@ -11,7 +11,8 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 const DEFAULT_TOTAL_CLIENTS: usize = 50;
 const DEFAULT_TOTAL_MESSAGES_PER_CLIENT: usize = 50;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let (port, seed, total_clients, total_messages_per_client) = get_args();
 
     println!("Starting the {} client(s), each client sending {} messages, with initial seed: {}", total_clients, total_messages_per_client, seed);
