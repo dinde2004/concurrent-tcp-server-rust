@@ -1,6 +1,6 @@
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
+
+use tokio::sync::mpsc;
 
 use crate::client::{Client, ClientTrait};
 use crate::server::{Server, ServerTrait};
@@ -20,26 +20,21 @@ async fn main() {
     let full_server_address = format!("{}:{}", DEFAULT_SERVER_ADDRESS, port);
     let first_address = full_server_address.clone();
 
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        Server.start_server(first_address, tx);
+    let (tx, mut rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        Server.start_server(first_address, tx).await;
     });
 
-    let client_handler = thread::spawn(move || {
-        match rx.recv_timeout(TIMEOUT) {
-            Ok(Ok(_)) => Client.start_client(seed, total_clients, total_messages_per_client, full_server_address),
-            Ok(Err(e)) => {
-                eprintln!("Server fails to start because: {}", e);
-                return;
-            }
-            Err(e) => {
-                eprintln!("Timeout: unable to get server status: {}", e);
-                return;
-            }
+    match tokio::time::timeout(TIMEOUT, rx.recv()).await {
+        Ok(Some(Ok(_))) => {
+            tokio::task::spawn_blocking(move || {
+                Client.start_client(seed, total_clients, total_messages_per_client, full_server_address);
+            }).await.unwrap();
         }
-    });
-
-    client_handler.join().unwrap();
+        Ok(Some(Err(e))) => eprintln!("Server fails to start because: {}", e),
+        Ok(None) => eprintln!(""),
+        Err(e) => eprintln!("Timeout: unable to get server status: {}", e),
+    }
 }
 
 fn get_args() -> (u16, u64, usize, usize) {
