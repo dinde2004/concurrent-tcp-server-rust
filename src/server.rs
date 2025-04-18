@@ -3,7 +3,7 @@ use tokio::io::{AsyncBufReadExt, BufReader, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
-use crate::task::Task;
+use crate::task::{Task, TaskType};
 
 pub trait ServerTrait {
     async fn start_server(
@@ -58,7 +58,7 @@ impl Server {
                     return;
                 }
                 Ok(_) => {
-                    let response = Self::get_task_value(line);
+                    let response = Self::get_task_value(line).await;
                     if let Some(r) = response {
                         buf_reader.get_mut().write_all(&[r]).await.ok();
                     }
@@ -71,17 +71,22 @@ impl Server {
         }
     }
 
-    fn get_task_value(buf: String) -> Option<u8> {
-        let try_parse = || -> Result<u8, Box<dyn std::error::Error>> {
+    async fn get_task_value(buf: String) -> Option<u8> {
+        let try_parse = async || -> Result<u8, Box<dyn std::error::Error>> {
             let numbers: Vec<&str> = buf.trim().split(':').collect();
             let task_type = numbers.first().unwrap().parse::<u8>()?;
             let seed = numbers.last().unwrap().parse::<u64>()?;
 
-            let result = Task::execute(task_type, seed);
+            let result = match TaskType::from_u8(task_type).ok_or("invalid task type")? {
+                TaskType::CpuIntensiveTask => {
+                    tokio::task::spawn_blocking(move || Task::execute(task_type, seed)).await?
+                }
+                _ => Task::execute_async(task_type, seed).await,
+            };
             Ok(result)
         };
 
-        match try_parse() {
+        match try_parse().await {
             Ok(r) => Some(r),
             Err(_) => None
         }
