@@ -79,11 +79,7 @@ impl Server {
 
             let result = match TaskType::from_u8(task_type).ok_or("invalid task type")? {
                 TaskType::CpuIntensiveTask => {
-                    let (res, _) = rayon::join(
-                        || Task::execute(task_type, seed),
-                        || {}
-                    );
-                    res
+                    tokio_rayon::spawn(move || Task::execute(task_type, seed)).await
                 }
                 _ => Task::execute_async(task_type, seed).await,
             };

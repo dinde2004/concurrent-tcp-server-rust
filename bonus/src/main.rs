@@ -27,10 +27,7 @@ async fn main() {
 
     match tokio::time::timeout(TIMEOUT, rx.recv()).await {
         Ok(Some(Ok(_))) => {
-            rayon::join(
-                || Client.start_client(seed, total_clients, total_messages_per_client, full_server_address),
-                || {}
-            );
+            tokio_rayon::spawn(move || Client.start_client(seed, total_clients, total_messages_per_client, full_server_address)).await;
         }
         Ok(Some(Err(e))) => eprintln!("Server fails to start because: {}", e),
         Ok(None) => eprintln!(""),
