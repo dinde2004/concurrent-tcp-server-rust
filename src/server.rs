@@ -1,12 +1,12 @@
 use std::error::Error;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc;
+use tokio::io::{AsyncBufReadExt, BufReader, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
-use crate::task::Task;
+use crate::task::{Task, TaskType};
 
 pub trait ServerTrait {
-    fn start_server(
+    async fn start_server(
         &self,
         address: String,
         tx: mpsc::Sender<Result<(), Box<dyn Error + Send>>>,
@@ -16,26 +16,29 @@ pub trait ServerTrait {
 pub struct Server;
 
 impl ServerTrait for Server {
-    fn start_server(
+    async fn start_server(
         &self,
         address: String,
         tx: mpsc::Sender<Result<(), Box<dyn Error + Send>>>,
     ) {
         println!("Starting the server");
-        let listener = TcpListener::bind(address);
-
-        match listener {
-            Ok(_) => tx.send(Ok(())).unwrap(),
+        let listener = match TcpListener::bind(address).await {
+            Ok(l) => {
+                let _ = tx.send(Ok(())).await;
+                l
+            }
             Err(e) => {
                 println!("here {}", e);
-                tx.send(Err(Box::new(e))).unwrap();
+                let _ = tx.send(Err(Box::new(e))).await;
                 return;
             }
-        }
-        for stream in listener.unwrap().incoming() {
-            match stream {
-                Ok(stream) => {
-                    Self::handle_connection(stream);
+        };
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(async move {
+                        Self::handle_connection(stream).await;
+                    });
                 }
                 Err(e) => {
                     eprintln!("Error accepting connection: {}", e);
@@ -46,18 +49,18 @@ impl ServerTrait for Server {
 }
 
 impl Server {
-    fn handle_connection(mut stream: TcpStream) {
+    async fn handle_connection(stream: TcpStream) {
+        let mut buf_reader = BufReader::new(stream);
         loop {
-            let mut buf_reader = BufReader::new(&mut stream);
             let mut line = String::new();
-            match buf_reader.read_line(&mut line) {
+            match buf_reader.read_line(&mut line).await {
                 Ok(0) => {
                     return;
                 }
                 Ok(_) => {
-                    let response = Self::get_task_value(line);
+                    let response = Self::get_task_value(line).await;
                     if let Some(r) = response {
-                        stream.write(&[r]).unwrap();
+                        buf_reader.get_mut().write_all(&[r]).await.ok();
                     }
                 }
                 Err(e) => {
@@ -68,17 +71,22 @@ impl Server {
         }
     }
 
-    fn get_task_value(buf: String) -> Option<u8> {
-        let try_parse = || -> Result<u8, Box<dyn std::error::Error>> {
+    async fn get_task_value(buf: String) -> Option<u8> {
+        let try_parse = async || -> Result<u8, Box<dyn std::error::Error>> {
             let numbers: Vec<&str> = buf.trim().split(':').collect();
             let task_type = numbers.first().unwrap().parse::<u8>()?;
             let seed = numbers.last().unwrap().parse::<u64>()?;
 
-            let result = Task::execute(task_type, seed);
+            let result = match TaskType::from_u8(task_type).ok_or("invalid task type")? {
+                TaskType::CpuIntensiveTask => {
+                    tokio::task::spawn_blocking(move || Task::execute(task_type, seed)).await?
+                }
+                _ => Task::execute_async(task_type, seed).await,
+            };
             Ok(result)
         };
 
-        match try_parse() {
+        match try_parse().await {
             Ok(r) => Some(r),
             Err(_) => None
         }
